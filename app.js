@@ -6,17 +6,16 @@ if ('serviceWorker' in navigator) {
 // Verzia aplikácie — zobrazuje sa na konci Nastavení, aby bolo na každom
 // zariadení vidieť, či už beží nová verzia. Pri každom nasadení ju zvýš.
 // Zámerne hneď na začiatku súboru: vypíše sa aj vtedy, keby zvyšok zlyhal.
-const VERZIA_APPKY = '2026-11-15.1';
+const VERZIA_APPKY = '2026-12-10.1';
 
 // =====================================================
 // POISTKA: NEÚPLNÁ AKTUALIZÁCIA
 // =====================================================
 // app.js potrebuje funkcie zo súborov, ktoré index.html načíta PRED ním
-// (cislovanie.js, archivLogika.js). Keď sa pri aktualizácii niektorý z nich
-// nestiahne (slabý signál, appka otvorená bez internetu tesne po nasadení),
-// appka by sa tvárila, že funguje, ale nevykreslila by archív, prvé písanie
-// by prepísalo rozpracovanú ponuku prázdnou, ponuka by dostala zlé alebo
-// žiadne číslo a uloženie by mohlo prepísať inú ponuku v archíve.
+// (v tejto verzii cislovanie.js). Keď sa pri aktualizácii nestiahne (slabý
+// signál, appka otvorená bez internetu tesne po nasadení), appka by sa
+// tvárila, že funguje, ale nová ponuka by nedostala číslo a duplikát by si
+// ponechal číslo pôvodnej ponuky – jeho uloženie by ju v archíve prepísalo.
 // Poistka preto ešte pred všetkým ostatným overí, že tie funkcie existujú.
 // Ak nie: skryje celú appku, ukáže hlásenie a zastaví zvyšok app.js (throw).
 // Nezapne sa žiadne tlačidlo, automatické ukladanie, časovač ani
@@ -33,10 +32,7 @@ const VERZIA_APPKY = '2026-11-15.1';
     let chybajuce;
     try {
         const potrebne = {
-            'cislovanie.js': [typeof najdiMaxPoradie, typeof zostavCislo],
-            'archivLogika.js': [typeof odstranSupisoveKluce, typeof jePonukaPrepisanaSupisom,
-                typeof pripravUlozenieDoArchivu, typeof otvorPonukuZoZaznamu,
-                typeof otvorSupisZoZaznamu, typeof zlucZaznamSoSupisom]
+            'cislovanie.js': [typeof najdiMaxPoradie, typeof zostavCislo]
         };
         chybajuce = Object.keys(potrebne)
             .filter(subor => potrebne[subor].some(typ => typ !== 'function'));
@@ -128,12 +124,8 @@ document.addEventListener('DOMContentLoaded', () => {
     nacitajProfil();
     vykresliKatalog();
     vykresliArchiv();
-    // Roletka značiek musí byť naplnená PRED obnovou rozpracovanej ponuky, inak
-    // sa uložená značka nemá na čo "chytiť" a pri každom štarte sa stratí.
-    // try/catch je povinný: chyba v zozname značiek nesmie zastaviť obnovu ponuky.
-    try { vykresliZoznamZnaciek(); } catch (e) { console.error('Značky sa nepodarilo vykresliť:', e); }
     obnovRozpracovanuPonuku();
-
+    
     if (document.querySelectorAll('.polozka-riadok').length === 0) {
         pridajRiadok(); 
     }
@@ -186,14 +178,10 @@ function ulozRozpracovanuPonuku() {
 
     const zlavy = [];
     document.querySelectorAll('.zlava-riadok').forEach(r => {
-        const zlava = {
+        zlavy.push({
             typ: r.querySelector('.zlava-typ').value,
             hodnota: r.querySelector('.zlava-hodnota').value
-        };
-        // Zámok pôvodnej zľavy v súpise prác — ukladá sa len zamknutý,
-        // aby sa tvar údajov ponuky nezmenil
-        if (r.dataset.zamknuta === 'ano') zlava.zamknuta = 'ano';
-        zlavy.push(zlava);
+        });
     });
 
     const data = {
@@ -227,8 +215,6 @@ function ulozRozpracovanuPonuku() {
         polozky: polozky,
         zlavy: zlavy
     };
-    // Súpis prác si pamätá id zdrojového záznamu archívu (prežije aj obnovenie stránky)
-    if (window.jeRezimSupis && window.supisZdrojId != null) data.supisZdrojId = window.supisZdrojId;
 
 
 
@@ -341,8 +327,6 @@ function obnovRozpracovanuPonuku() {
     const data = JSON.parse(localStorage.getItem('easycena_rozpracovana'));
     if (data) {
         window.jeRezimSupis = data.rezimSupisPrac || false;
-        // Väzba súpisu na zdrojový záznam archívu — mimo režimu súpisu sa vymaže
-        window.supisZdrojId = (window.jeRezimSupis && data.supisZdrojId != null) ? data.supisZdrojId : null;
 
         // --- NORMALIZÁCIA VÄZBY (spätná kompatibilita so starými súpismi) ---
         // Staré súpisy bez týchto polí: typ = cenová ponuka, číslo = číslo CP.
@@ -844,7 +828,6 @@ function pripojUdalostiRiadku(div) {
 document.getElementById('nova-ponuka-btn').addEventListener('click', () => {
     if(confirm('Vymazať ponuku a začať novú?')) {
         window.jeRezimSupis = false;
-        window.supisZdrojId = null;
         const banner = document.getElementById('supis-banner');
         if (banner) banner.style.display = 'none';
         document.querySelectorAll('#tab-ponuka input:not([type="checkbox"])').forEach(i => i.value = '');
@@ -1202,55 +1185,7 @@ function prepocitajSumy() {
 // ==========================================
 // SPRÁVA KATALÓGU A BALÍČKOV
 // ==========================================
-// Odkaz na objekt položky/balíčka, ktorý je práve vo formulári úpravy.
-// Skryté pole katalog-uprava-id slúži už len ako príznak "prebieha úprava";
-// skutočná pozícia v poli sa zisťuje až pri ukladaní (katalog.indexOf), lebo
-// zapamätané poradie môže medzitým zostarnúť (zmazanie inej položky, sync z Drive).
-let _upravovanaPolozkaKatalogu = null;
-
-// Prehliadač môže po znovunačítaní stránky vrátiť hodnotu skrytého poľa
-// (obnova formulárov). Príznak úpravy bez odkazu na položku nedáva zmysel,
-// preto ho pri čerstvom načítaní stránky vynulujeme.
-window.addEventListener('pageshow', (e) => {
-    if (e.persisted) return; // návrat z pamäte prehliadača — stav JS aj formulára ostal celý
-    const pole = document.getElementById('katalog-uprava-id');
-    if (pole && pole.value !== '' && !_upravovanaPolozkaKatalogu) pole.value = '';
-});
-
-// Počas úpravy sa typ (Položka/Balíček) prepnúť nedá — uloženie by nahradilo
-// balíček položkou alebo naopak. Rozrobenú úpravu pri tom NEzahadzujeme (omylom
-// ťuknuté tlačidlo by zmazalo rozpísaný balíček), len to oznámime.
-// Vráti true, ak sa prepnutie zablokovalo.
-function _blokujPrepnutieTypuPocasUpravy(kliknutyTyp) {
-    if (document.getElementById('katalog-uprava-id').value === '') return false;
-    if (document.getElementById('katalog-typ-vstupu').value === kliknutyTyp) return false;
-    if (typeof ukazToast === 'function') ukazToast('Počas úpravy sa typ nedá prepnúť – úpravu najprv ulož alebo zruš.', 'info', 4000);
-    return true;
-}
-
-// Upravovaná položka už v poli katalog nie je (bola zmazaná, alebo sa katalóg
-// medzitým vymenil synchronizáciou). Nič neukladáme a povieme prečo.
-function _odmietniUlozenieUpravy() {
-    const povodna = _upravovanaPolozkaKatalogu;
-    const kluc = povodna ? _idKatalogPolozky(povodna) : null;
-    const rovnakaExistuje = !!kluc && katalog.some(p => p && _idKatalogPolozky(p) === kluc);
-    if (rovnakaExistuje) {
-        // Položka v katalógu je, len v novom (stiahnutom) zozname — formulár
-        // vyprázdnime, aby ďalšie Uložiť nevyrobilo duplicitu.
-        document.getElementById('zrusit-upravu-btn').click();
-        alert('Katalóg sa medzitým aktualizoval, preto sa nič neuložilo.\n\nOtvor úpravu položky znova (ceruzka v zozname) a zmenu zopakuj.');
-        return;
-    }
-    document.getElementById('katalog-uprava-id').value = "";
-    _upravovanaPolozkaKatalogu = null;
-    document.getElementById('katalog-form-nadpis').innerText = 'Pridať do katalógu';
-    // Tlačidlo Zrušiť musí byť viditeľné, aby sa vyplnený formulár dal vyprázdniť.
-    document.getElementById('zrusit-upravu-btn').style.display = 'block';
-    alert('Upravovaná položka už v katalógu nie je. Nič sa neuložilo.\n\nFormulár ostal vyplnený – ak ju chceš pridať ako novú, klikni znova na Uložiť. Inak klikni Zrušiť.');
-}
-
 document.getElementById('btn-typ-polozka').addEventListener('click', () => {
-    if (_blokujPrepnutieTypuPocasUpravy('polozka')) return;
     document.getElementById('btn-typ-polozka').className = 'btn-primary btn-small';
     document.getElementById('btn-typ-balik').className = 'btn-secondary btn-small';
     document.getElementById('katalog-sekcia-polozka').style.display = 'block';
@@ -1259,7 +1194,6 @@ document.getElementById('btn-typ-polozka').addEventListener('click', () => {
 });
 
 document.getElementById('btn-typ-balik').addEventListener('click', () => {
-    if (_blokujPrepnutieTypuPocasUpravy('balik')) return;
     document.getElementById('btn-typ-balik').className = 'btn-primary btn-small';
     document.getElementById('btn-typ-polozka').className = 'btn-secondary btn-small';
     document.getElementById('katalog-sekcia-polozka').style.display = 'none';
@@ -1334,19 +1268,7 @@ document.getElementById('btn-ukaz-popis').addEventListener('click', function() {
 document.getElementById('ulozit-do-katalogu-btn').addEventListener('click', () => {
     const rezim = document.getElementById('katalog-typ-vstupu').value;
     const upravaId = document.getElementById('katalog-uprava-id').value;
-
-    // Pri úprave zisťujeme skutočnú pozíciu položky až teraz, podľa odkazu na
-    // objekt. Ak už v katalógu nie je, nič neuložíme (predtým sa prepísala
-    // cudzia položka alebo v poli vznikla diera).
-    let indexUpravy = -1;
-    if (upravaId !== "") {
-        indexUpravy = _upravovanaPolozkaKatalogu ? katalog.indexOf(_upravovanaPolozkaKatalogu) : -1;
-        if (indexUpravy === -1) {
-            _odmietniUlozenieUpravy();
-            return;
-        }
-    }
-
+    
     if (rezim === 'polozka') {
         const kategoria = document.getElementById('katalog-kategoria').value;
         const nazov = document.getElementById('katalog-nazov').value.trim();
@@ -1357,7 +1279,7 @@ document.getElementById('ulozit-do-katalogu-btn').addEventListener('click', () =
 
         if (nazov && !isNaN(cena)) {
             if (upravaId !== "") {
-                katalog[indexUpravy] = { typ: 'polozka', kategoria, nazov, mj, cena, dph, popis };
+                katalog[parseInt(upravaId)] = { typ: 'polozka', kategoria, nazov, mj, cena, dph, popis }; 
             } else {
                 katalog.push({ typ: 'polozka', kategoria, nazov, mj, cena, dph, popis }); 
             }
@@ -1398,7 +1320,7 @@ document.getElementById('ulozit-do-katalogu-btn').addEventListener('click', () =
         
         if (nazovBalika && polozkyUlozene.length > 0) {
             if (upravaId !== "") {
-                katalog[indexUpravy] = { typ: 'balik', nazov: nazovBalika, polozky: polozkyUlozene };
+                katalog[parseInt(upravaId)] = { typ: 'balik', nazov: nazovBalika, polozky: polozkyUlozene };
             } else {
                 katalog.push({ typ: 'balik', nazov: nazovBalika, polozky: polozkyUlozene });
             }
@@ -1413,9 +1335,8 @@ function dokonciUlozenieKatalogu() {
     localStorage.setItem('easycena_katalog', JSON.stringify(katalog));
     if (typeof oznacZmeneny === 'function') oznacZmeneny('katalog');
     vykresliKatalog();
-
+    
     document.getElementById('katalog-uprava-id').value = "";
-    _upravovanaPolozkaKatalogu = null;
     document.getElementById('katalog-nazov').value = '';
     document.getElementById('katalog-cena').value = '';
     document.getElementById('katalog-kategoria').value = 'material';
@@ -1639,8 +1560,6 @@ function vykresliKatalog() {
 
 function upravKatalog(index) {
     const p = katalog[index];
-    if (!p) return; // zoznam na obrazovke je zastaraný — položka na tejto pozícii už nie je
-    _upravovanaPolozkaKatalogu = p;
     document.getElementById('katalog-uprava-id').value = index;
     document.getElementById('zrusit-upravu-btn').style.display = 'block';
     window.scrollTo(0, 0);
@@ -1668,14 +1587,6 @@ function upravKatalog(index) {
         document.getElementById('katalog-nazov').value = p.nazov;
         if(p.mj) document.getElementById('katalog-mj').value = p.mj;
         document.getElementById('katalog-cena').value = p.cena;
-        // DPH položky do formulára. Predtým sa nenačítala a pri uložení sa potichu
-        // nahradila tým, čo bolo v poli. Stará položka bez DPH ukáže predvolenú
-        // sadzbu z profilu (rovnako ako pri pridávaní novej položky).
-        let profilPreDph = {};
-        try { profilPreDph = JSON.parse(localStorage.getItem('easycena_profil')) || {}; } catch (e) {}
-        document.getElementById('katalog-dph').value = (p.dph !== undefined && p.dph !== null && p.dph !== '')
-            ? p.dph
-            : (profilPreDph.sadzbaDph || '23');
         document.getElementById('katalog-popis').value = p.popis || '';
         if (p.kategoria === 'zariadenie') {
             document.getElementById('btn-ukaz-popis').style.display = p.popis ? 'none' : 'inline-block';
@@ -1688,15 +1599,12 @@ function upravKatalog(index) {
 }
 
 function duplikujKatalog(index) {
-    if (!katalog[index]) return; // zastaraný zoznam — položka na tejto pozícii už nie je
-
     // 1. Zavoláme existujúcu funkciu na úpravu (tá nám pohodlne vyplní celý formulár dátami)
     upravKatalog(index);
-
-    // 2. Trik: Okamžite zmažeme "ID úpravy". Tým pádom si apka pri ukladaní
+    
+    // 2. Trik: Okamžite zmažeme "ID úpravy". Tým pádom si apka pri ukladaní 
     // bude myslieť, že ide o úplne novú položku a neprepíše ti ten pôvodný originál.
     document.getElementById('katalog-uprava-id').value = "";
-    _upravovanaPolozkaKatalogu = null;
     
     // 3. Upravíme nadpis, aby si vedel, že robíš kópiu
     const p = katalog[index];
@@ -1709,42 +1617,21 @@ function duplikujKatalog(index) {
 
 document.getElementById('zrusit-upravu-btn').addEventListener('click', () => {
     document.getElementById('katalog-uprava-id').value = "";
-    _upravovanaPolozkaKatalogu = null;
     document.getElementById('katalog-nazov').value = "";
     document.getElementById('katalog-cena').value = "";
     document.getElementById('balik-nazov').value = "";
     document.getElementById('zoznam-poloziek-balika').innerHTML = '';
-    // Vrátime aj polia, ktoré úprava predvyplnila — inak by ich ďalšia NOVÁ
-    // položka potichu zdedila (DPH, kategóriu, technický popis). Rovnaké
-    // hodnoty nastavuje dokonciUlozenieKatalogu po uložení.
-    document.getElementById('katalog-kategoria').value = 'material';
-    document.getElementById('katalog-popis').value = '';
-    document.getElementById('box-technicky-popis').style.display = 'none';
-    document.getElementById('btn-ukaz-popis').style.display = 'none';
-    let profilPreDph = {};
-    try { profilPreDph = JSON.parse(localStorage.getItem('easycena_profil')) || {}; } catch (e) {}
-    document.getElementById('katalog-dph').value = profilPreDph.sadzbaDph || '23';
     document.getElementById('zrusit-upravu-btn').style.display = 'none';
     document.getElementById('katalog-form-nadpis').innerText = 'Pridať do katalógu';
     document.getElementById('btn-typ-polozka').click();
 });
 
 function zmazZKatalogu(index) {
-    if (index < 0 || index >= katalog.length) return; // zastaraný zoznam
-    const mazana = katalog[index];
-    // Názov v otázke: ak by zoznam na obrazovke nesedel s dátami, je to hneď vidieť.
-    const nazovMazanej = (mazana && mazana.nazov) ? ' „' + mazana.nazov + '“' : '';
-    if(confirm('Zmazať z katalógu' + nazovMazanej + '?')) {
+    if(confirm("Zmazať z katalógu?")) {
         katalog.splice(index, 1);
         localStorage.setItem('easycena_katalog', JSON.stringify(katalog));
         if (typeof oznacZmeneny === 'function') oznacZmeneny('katalog');
         vykresliKatalog();
-        // Zmazaná bola práve upravovaná položka → úpravu zrušíme. Zmazanie INEJ
-        // položky úpravu neruší: pozícia sa hľadá až pri uložení podľa odkazu.
-        if (document.getElementById('katalog-uprava-id').value !== '' && mazana === _upravovanaPolozkaKatalogu) {
-            document.getElementById('zrusit-upravu-btn').click();
-            if (typeof ukazToast === 'function') ukazToast('Upravovaná položka bola zmazaná – úprava zrušená.', 'info');
-        }
     }
 }
 
@@ -1753,48 +1640,39 @@ function zmazZKatalogu(index) {
 // ==========================================
 document.getElementById('ulozit-archiv-btn').addEventListener('click', () => {
     ulozRozpracovanuPonuku();
-    const rozpracovane = JSON.parse(localStorage.getItem('easycena_rozpracovana'));
+    const data = JSON.parse(localStorage.getItem('easycena_rozpracovana'));
 
-    // Kam sa ukladá (archivLogika.js):
-    //  - ponuka: podľa čísla ako doteraz, súpis uložený v zázname ostane;
-    //  - súpis prác: do kľúča `supis` zdrojového záznamu (podľa id),
-    //    údaje ponuky ostanú bez zmeny.
-    // Pole archiv sa tu ešte nemení — dostaneme nové pole.
-    const ulozenie = pripravUlozenieDoArchivu(archiv, rozpracovane, {
-        rezimSupis: !!window.jeRezimSupis,
-        datum: new Date().toLocaleDateString('sk-SK'),
-        sumaZobrazena: document.getElementById('konecna-suma').innerText,
-        // Per-record timestamp pre 3-way merge — vždy aktuálny pri ukladaní
-        teraz: Date.now()
-    });
+    data.datum = new Date().toLocaleDateString('sk-SK');
+    data.sumaZobrazena = document.getElementById('konecna-suma').innerText;
+    // Uloženie vlajky, ak ukladáme Súpis prác
+    if (window.jeRezimSupis) {
+        data.obsahujeSupis = true;
+    }
 
-    // Zápis do úložiska. Pri chybe (plné úložisko) ostane archív v pamäti
-    // v pôvodnom stave a úspech sa nehlási.
-    try {
-        localStorage.setItem('easycena_archiv', JSON.stringify(ulozenie.archiv));
-    } catch (e) {
-        console.error('Uloženie do archívu zlyhalo:', e);
-        alert('❌ Uloženie do archívu zlyhalo — úložisko zariadenia je pravdepodobne plné. Nič sa neuložilo.');
-        return;
+    // Per-record timestamp pre 3-way merge — vždy aktuálny pri ukladaní
+    data.modifiedAt = Date.now();
+
+    // --- NOVÁ LOGIKA: Ochrana proti duplicitám v archíve ---
+    // Skontrolujeme, či ponuka s rovnakým číslom už v archíve existuje
+    const existujuciIndex = archiv.findIndex(p => p.cislo === data.cislo);
+
+    if (existujuciIndex !== -1) {
+        // Ponuka existuje: Zachováme jej pôvodné technické ID a len prepíšeme dáta
+        data.id = archiv[existujuciIndex].id;
+        archiv[existujuciIndex] = data;
+    } else {
+        // Ponuka neexistuje: Vytvoríme novú s novým technickým ID a dáme ju na vrch
+        data.id = Date.now();
+        archiv.unshift(data);
     }
-    archiv = ulozenie.archiv;
-    if (window.jeRezimSupis) window.supisZdrojId = ulozenie.zaznam.id;
-    try {
-        // Uložíme späť aj s prideleným ID (v súpise s väzbou na zdrojový záznam)
-        localStorage.setItem('easycena_rozpracovana', JSON.stringify(ulozenie.rozpracovane));
-    } catch (e) {
-        console.error('Zápis rozpracovaných dát zlyhal:', e);
-    }
+    // --------------------------------------------------------
+
+    localStorage.setItem('easycena_archiv', JSON.stringify(archiv));
+    localStorage.setItem('easycena_rozpracovana', JSON.stringify(data)); // Uložíme späť aj s prideleným ID
     if (typeof oznacZmeneny === 'function') oznacZmeneny('archiv');
     vykresliArchiv();
 
-    if (ulozenie.vysledok === 'supis-ulozeny') {
-        alert('Súpis prác je uložený v archíve. Cenová ponuka ostala bez zmeny.');
-    } else if (ulozenie.vysledok === 'supis-novy-zaznam') {
-        alert('Pôvodná cenová ponuka k tomuto súpisu sa v archíve nenašla, preto sa nič neprepísalo. Súpis prác je uložený ako nový záznam.');
-    } else {
-        alert('Úspešne uložené v archíve.');
-    }
+    alert('Úspešne uložené v archíve.');
 });
 
 // Stav pohľadu na archív (hľadanie + filter + triedenie)
@@ -1903,31 +1781,18 @@ function vykresliArchiv() {
             ? `<button class="btn-success btn-small archiv-btn-supis archiv-btn-supis-otvor">✏️ Otvoriť Súpis prác</button>`
             : `<button class="btn-success btn-small archiv-btn-supis">📝 Vytvoriť Súpis prác</button>`;
 
-        // Suma je suma ponuky; uložený súpis prác má svoju sumu v riadku pod ňou
-        const supisSumaHtml = ponuka.supis
-            ? `<div class="archiv-karta-suma-supis">Súpis: ${_escapeHtml(ponuka.supis.sumaZobrazena)} €</div>`
-            : '';
-        // Starý záznam, ktorého ponuku prepísal súpis v staršej verzii appky
-        const poznamkaPrepisHtml = jePonukaPrepisanaSupisom(ponuka)
-            ? `<div class="archiv-karta-poznamka">Pôvodnú cenovú ponuku prepísal súpis prác v staršej verzii appky.</div>`
-            : '';
-
         div.innerHTML = `
             <div class="archiv-karta-hlavicka">
                 <div class="archiv-karta-cislo">
                     ${_escapeHtml(ponuka.cislo || 'Bez-čísla')}
                     ${stitokHtml}
                 </div>
-                <div class="archiv-karta-sumy">
-                    <div class="archiv-karta-suma">${_escapeHtml(ponuka.sumaZobrazena)} €</div>
-                    ${supisSumaHtml}
-                </div>
+                <div class="archiv-karta-suma">${_escapeHtml(ponuka.sumaZobrazena)} €</div>
             </div>
             <div class="archiv-karta-zakaznik">
                 ${_escapeHtml(ponuka.meno || 'Neznámy zákazník')}
                 <span class="archiv-karta-datum">(${_escapeHtml(ponuka.datum)})</span>
             </div>
-            ${poznamkaPrepisHtml}
             <div class="archiv-karta-tlacidla">
                 ${btnSupisHtml}
                 <button class="btn-primary btn-small archiv-btn-duplikuj">Duplikovať</button>
@@ -2010,12 +1875,7 @@ function vykresliArchiv() {
 })();
 
 function zmazZArchivu(id) {
-    const zaznam = archiv.find(p => p.id === id);
-    // Záznam so súpisom: zmaže sa ponuka aj jej súpis prác
-    const otazka = (zaznam && (zaznam.supis || zaznam.obsahujeSupis))
-        ? 'Naozaj zmazať z archívu? Zmaže sa cenová ponuka aj jej súpis prác.'
-        : 'Naozaj zmazať z archívu?';
-    if(confirm(otazka)) {
+    if(confirm('Naozaj zmazať z archívu?')) {
         archiv = archiv.filter(p => p.id !== id);
         localStorage.setItem('easycena_archiv', JSON.stringify(archiv));
         if (typeof oznacZmeneny === 'function') oznacZmeneny('archiv');
@@ -2027,11 +1887,25 @@ function nacitajZArchivu(id) {
     if(!confirm('Aktuálne rozpísaná ponuka sa prepíše. Pokračovať?')) return;
     const ponuka = archiv.find(p => p.id === id);
     if(ponuka) {
-        // DÔLEŽITÉ: "Otvoriť" znamená otvoriť CENOVÚ PONUKU (vrchnú úroveň
-        // záznamu) bez zámkov a bez uloženého súpisu. Pre režim súpisu existuje
-        // samostatné tlačidlo "Otvoriť Súpis prác". Kópia — záznam v archíve
-        // sa nemení (archivLogika.js).
-        const dataNaPlochu = otvorPonukuZoZaznamu(ponuka);
+        // Hlboká kópia — aby sme úpravami neovplyvnili záznam v archíve
+        const dataNaPlochu = JSON.parse(JSON.stringify(ponuka));
+
+        // DÔLEŽITÉ: "Otvoriť" znamená otvoriť ako CENOVÚ PONUKU, aj keď bola
+        // ponuka v archíve naposledy uložená v režime Súpis prác. Pre režim
+        // súpisu existuje samostatné tlačidlo "Otvoriť Súpis prác".
+        dataNaPlochu.rezimSupisPrac = false;
+        if (Array.isArray(dataNaPlochu.polozky)) {
+            dataNaPlochu.polozky.forEach(p => {
+                if (p.typRiadku === 'balik' && Array.isArray(p.polozky)) {
+                    p.polozky.forEach(bp => { delete bp.zamknutaCena; });
+                } else {
+                    delete p.zamknutaCena;
+                }
+            });
+        }
+        if (Array.isArray(dataNaPlochu.zlavy)) {
+            dataNaPlochu.zlavy.forEach(z => { delete z.zamknuta; });
+        }
         // Pre istotu vypneme režim aj na úrovni runtime, kým bežíme obnovu
         window.jeRezimSupis = false;
 
@@ -2047,13 +1921,37 @@ function vytvorSupisPrac(id) {
     
     const ponuka = archiv.find(p => p.id === id);
     if(ponuka) {
-        // Uložený súpis sa otvorí presne tak, ako bol uložený. Inak vznikne
-        // nový súpis z ponuky: predvoľby väzby, nadpisu a podpisovej časti
-        // z profilu, zamknuté pôvodné položky aj zľavy. Pri väzbe na cenovú
-        // ponuku sa predvyplní číslo z CP (appka nepozná číslo zákazky/faktúry).
-        // Súpis si pamätá id zdrojového záznamu (archivLogika.js).
+        let supisData = JSON.parse(JSON.stringify(ponuka));
+        supisData.rezimSupisPrac = true;
+
+        // --- VÄZBA SÚPISU: prevezmi predvoľbu z profilu ---
         const profilV = JSON.parse(localStorage.getItem('easycena_profil')) || {};
-        const supisData = otvorSupisZoZaznamu(ponuka, profilV, _cisteCisloCP(ponuka.cislo));
+        supisData.supisVazbaTyp    = profilV.supisVazbaTyp || 'cp';
+        supisData.supisVazbaCustom = profilV.supisVazbaCustom || '';
+        // Nadpis súpisu — predvyplň z profilu (dá sa prepísať v hlavičke súpisu)
+        supisData.supisNadpis      = profilV.supisNadpis || '';
+        // Podpisová časť — predvyplň z profilu (dá sa prepísať v hlavičke súpisu)
+        supisData.supisPodpisRezim = profilV.supisPodpisRezim || 'ciary';
+        // Pri väzbe na cenovú ponuku predvyplň číslo z CP; inak nechaj prázdne
+        // na manuálne zadanie (appka nepozná číslo zákazky/faktúry).
+        supisData.supisVazbaCislo  = (supisData.supisVazbaTyp === 'cp')
+            ? _cisteCisloCP(ponuka.cislo)
+            : '';
+
+        // --- NOVÉ: INJEKCIA ZÁMKU PRE STARÉ POLOŽKY A ZĽAVY ---
+        if (supisData.polozky) {
+            supisData.polozky.forEach(p => {
+                if (p.typRiadku === 'balik') {
+                    p.polozky.forEach(bp => bp.zamknutaCena = 'ano');
+                } else {
+                    p.zamknutaCena = 'ano';
+                }
+            });
+        }
+        if (supisData.zlavy) {
+            supisData.zlavy.forEach(z => z.zamknuta = 'ano');
+        }
+        // ------------------------------------------------------
 
         localStorage.setItem('easycena_rozpracovana', JSON.stringify(supisData));
         obnovRozpracovanuPonuku();
@@ -2102,8 +2000,7 @@ function _zobrazDuplikatDialog(staraPonuka) {
 // Vykoná samotné duplikovanie. aktualizovatCeny = true → dotiahne ceny z cenníka.
 function _vykonajDuplikat(staraPonuka, aktualizovatCeny) {
     // Vytvoríme hlbokú kópiu, aby sme omylom neprepísali originál v archíve
-    // Kópia bez uloženého súpisu prác a súpisových príznakov (archivLogika.js)
-    let novaPonuka = odstranSupisoveKluce(staraPonuka);
+    let novaPonuka = JSON.parse(JSON.stringify(staraPonuka));
 
     // 1. Zmažeme staré identifikátory a dátumy, aby to bola "nová" ponuka
     delete novaPonuka.id;
@@ -2469,29 +2366,14 @@ const PDF_MAX_Y = 268;
 // Vykreslí podpisovú časť dodávateľa: obrázok podpisu/pečiatky (alebo prázdnu
 // čiaru, ak podpis nie je nahratý) + popisný text pod ňou. Zdieľané cenovou
 // ponukou aj režimom "podpis" v súpise prác.
-// Načíta obrázok (logo firmy, logo značky, podpis) a vráti jeho rozmery.
-// Na rozdiel od pôvodného čakania len na onload sa VŽDY ukončí: pri chybe
-// načítania, pri nulovom rozmere aj po časovom limite vyhodí chybu. Tú zachytí
-// try/catch pri danom obrázku, takže PDF vznikne bez neho. Predtým jeden
-// nenačítateľný obrázok zablokoval tvorbu PDF natrvalo a bez hlásenia.
-function _nacitajRozmeryObrazka(src) {
-    return new Promise((resolve, reject) => {
-        const img = new Image();
-        const casovac = setTimeout(() => reject(new Error('Obrázok sa nenačítal včas')), 5000);
-        img.onload = () => {
-            clearTimeout(casovac);
-            if (!img.width || !img.height) { reject(new Error('Obrázok má nulový rozmer')); return; }
-            resolve({ w: img.width, h: img.height });
-        };
-        img.onerror = () => { clearTimeout(casovac); reject(new Error('Obrázok sa nedá načítať')); };
-        img.src = src;
-    });
-}
-
 async function _pdfPodpisDodavatela(doc, y, ulozenyPodpis, textPodpisuPdf) {
     if (ulozenyPodpis) {
         try {
-            const imgPropsP = await _nacitajRozmeryObrazka(ulozenyPodpis);
+            const imgPropsP = await new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => resolve({ w: img.width, h: img.height });
+                img.src = ulozenyPodpis;
+            });
 
             const maxSirkaP = 50;
             const maxVyskaP = 20;
@@ -2503,13 +2385,7 @@ async function _pdfPodpisDodavatela(doc, y, ulozenyPodpis, textPodpisuPdf) {
             const poziciaY = (y + 15) - vyslednaVyskaP;
 
             doc.addImage(ulozenyPodpis, 'PNG', poziciaX, poziciaY, vyslednaSirkaP, vyslednaVyskaP);
-        } catch(e) {
-            console.error("Chyba podpisu", e);
-            // Namiesto obrázka aspoň čiara na podpis (ako keď podpis nie je nahratý).
-            doc.setDrawColor(150, 150, 150);
-            doc.line(140, y + 15, 190, y + 15);
-            if (typeof ukazToast === 'function') ukazToast('⚠️ Podpis sa nedal načítať – PDF je bez neho', 'error', 5000);
-        }
+        } catch(e) { console.error("Chyba podpisu", e); }
     } else {
         doc.setDrawColor(150, 150, 150);
         doc.line(140, y + 15, 190, y + 15);
@@ -2544,7 +2420,11 @@ async function vygenerujPDF(akcia) {
     // LOGO A NADPIS
     if (ulozeneLogo) {
         try {
-            const imgProps = await _nacitajRozmeryObrazka(ulozeneLogo);
+            const imgProps = await new Promise((resolve) => {
+                const img = new Image();
+                img.onload = () => resolve({ w: img.width, h: img.height });
+                img.src = ulozeneLogo;
+            });
 
             const maxSirka = 50;
             const maxVyska = 18;
@@ -2553,10 +2433,7 @@ async function vygenerujPDF(akcia) {
             const vyslednaVyska = imgProps.h * pomer;
 
             doc.addImage(ulozeneLogo, 'PNG', 20, 10, vyslednaSirka, vyslednaVyska);
-        } catch(e) {
-            console.error("Chyba loga firmy", e);
-            if (typeof ukazToast === 'function') ukazToast('⚠️ Logo firmy sa nedalo načítať – PDF je bez neho', 'error', 5000);
-        }
+        } catch(e) { console.error("Chyba loga firmy", e); }
     }
 
     doc.setFont("Roboto", "bold");
@@ -2596,7 +2473,11 @@ async function vygenerujPDF(akcia) {
         
         if (najdenaZnacka && najdenaZnacka.logoBase64) {
             try {
-                const imgPropsZ = await _nacitajRozmeryObrazka(najdenaZnacka.logoBase64);
+                const imgPropsZ = await new Promise((resolve) => {
+                    const img = new Image();
+                    img.onload = () => resolve({ w: img.width, h: img.height });
+                    img.src = najdenaZnacka.logoBase64;
+                });
 
                 // Maximálne rozmery pre logo značky (trochu menšie ako hlavné logo)
                 const maxSirkaZ = 35; 
@@ -2611,10 +2492,7 @@ async function vygenerujPDF(akcia) {
 
                 doc.addImage(najdenaZnacka.logoBase64, 'PNG', poziciaX, poziciaY, vyslednaSirkaZ, vyslednaVyskaZ);
                 y = 50; // Zväčšíme odstup pre Dodávateľa a Odberateľa, aby nenarazili do loga značky
-            } catch(e) {
-                console.error("Chyba loga znacky", e);
-                if (typeof ukazToast === 'function') ukazToast('⚠️ Logo značky sa nedalo načítať – PDF je bez neho', 'error', 5000);
-            }
+            } catch(e) { console.error("Chyba loga znacky", e); }
         }
     }
     
@@ -3591,22 +3469,14 @@ function handleDriveAuthResponse(response) {
             localStorage.setItem('easycena_drive_email', driveUserEmail);
         }
         aktualizujDriveUI();
-        _poPrihlaseniSynchronizuj();
+        // Po prihlásení skús pull-on-open (ak ešte nebol)
+        if (typeof _skusPullOnOpen === 'function') _skusPullOnOpen();
     })
     .catch(err => {
         console.warn('Drive userinfo fetch failed:', err);
         aktualizujDriveUI();
-        _poPrihlaseniSynchronizuj();
+        if (typeof _skusPullOnOpen === 'function') _skusPullOnOpen();
     });
-}
-
-// Po prihlásení: pri prvom prihlásení v relácii pull-on-open. Ak už prebehol
-// (opätovné prihlásenie po vypršaní počas práce), odoslať čakajúce zmeny —
-// inak by ostali čakať až do ďalšej zmeny alebo otvorenia appky.
-function _poPrihlaseniSynchronizuj() {
-    const pullUzBezal = _pullOnOpenSpustenyRaz;
-    if (typeof _skusPullOnOpen === 'function') _skusPullOnOpen();
-    if (pullUzBezal && typeof _lokalCakaNaZalohu === 'function' && _lokalCakaNaZalohu()) _spustiAutoPush();
 }
 
 // Tlačidlo "Prihlásiť sa do Google Drive"
@@ -3692,58 +3562,27 @@ async function driveZalohuj() {
         alert('Nie si prihlásený do Google Drive.');
         return;
     }
-    // Kým beží automatická záloha (napr. hneď po otvorení appky), druhé
-    // nahrávanie by videlo jej súbor ako "cudziu novšiu zálohu" a ukázalo
-    // falošný konflikt so sebou samým.
-    if (_autopushBezi) {
-        if (typeof ukazToast === 'function') ukazToast('☁️ Záloha práve prebieha, chvíľu počkaj…', 'info');
-        return;
-    }
-    _autopushBezi = true;
     const btn = document.getElementById('drive-backup-btn');
     const statusEl = document.getElementById('drive-backup-status');
     if (btn) { btn.disabled = true; btn.textContent = '⏳ Zálohujem…'; }
     if (statusEl) statusEl.textContent = 'Kontrolujem cloud…';
     aktualizujCloudStatus('pushing');
 
-    // Pre prípad zlyhania: ak lokál pred pokusom nečakal na zálohu, vrátime
-    // značku _sync späť (inak by zariadenie vyzeralo, že má neodoslané zmeny).
-    let predoslaZnacka;
-    let znackaPosunuta = false;
-    let lokalCakalPred = false;
     try {
-        lokalCakalPred = _maxModifiedAt((_nacitajMeta() || {}).modifiedAt) > _nacitajLastSync();
-
         // 0. Pull-pred-push — zmenil sa cloud od posledného sync-u? Ak áno,
         // otvor konflikt dialog namiesto slepého prepísania.
         const najnovsi = await _driveNajdiNajnovsiSubor();
-
-        // Nie je čo zálohovať: najnovší súbor v Drive je ten, s ktorým sme
-        // zosynchronizovaní, a lokálne nič nečaká → nevytvárame rovnaký súbor.
-        const ls = _nacitajLastSyncSubor();
-        if (najnovsi && ls && ls.id === najnovsi.id && !lokalCakalPred) {
-            if (btn) { btn.disabled = false; btn.textContent = '📤 Zálohovať teraz'; }
-            if (statusEl) statusEl.textContent = '✅ Všetko je už zálohované';
-            aktualizujCloudStatus('ok');
-            if (typeof ukazToast === 'function') ukazToast('☁️ Všetko je už zálohované', 'success');
-            return;
-        }
-
-        let cloudMax = 0;
         if (najnovsi) {
             const cloudData = await _driveStiahniSubor(najnovsi.id);
             if (cloudData && cloudData._meta) {
-                const cmp = _porovnajMeta(cloudData, najnovsi);
-                cloudMax = cmp.cloudMax;
+                const cmp = _porovnajMeta(cloudData);
                 if (cmp.cloudZmenaOdSync) {
                     if (btn) { btn.disabled = false; btn.textContent = '📤 Zálohovať teraz'; }
                     if (statusEl) statusEl.textContent = 'V Drive sú novšie zmeny — vyber akciu v dialógu';
                     aktualizujCloudStatus('pending');
-                    _zobrazKonfliktDialog(cloudData, najnovsi);
+                    _zobrazKonfliktDialog(cloudData);
                     return;
                 }
-                // Prvá synchronizácia: najprv bezstratovo zlúčiť, potom nahrať výsledok.
-                if (cmp.prvaSynchronizacia) _tichoZlucSCloudom(cloudData, najnovsi);
             }
         }
         if (statusEl) statusEl.textContent = 'Prebieha upload do Google Drive…';
@@ -3751,28 +3590,22 @@ async function driveZalohuj() {
         // 1. Nájdi alebo vytvor priečinok EasyCena_zalohy
         const folderId = await _driveZistiPriecinokId();
 
-        // 2. Značka _sync — nová záloha bude pre ostatné zariadenia rozpoznateľne novšia
-        predoslaZnacka = _posunSyncZnacku(cloudMax);
-        znackaPosunuta = true;
-
-        // 3. Priprav JSON dáta z localStorage (existujúca funkcia)
+        // 2. Priprav JSON dáta z localStorage (existujúca funkcia)
         const dataJson = vytvorDataZalohy();
 
-        // 4. Vytvor názov súboru s timestampom: easycena_zaloha_2026-04-28_20-42.json
+        // 3. Vytvor názov súboru s timestampom: easycena_zaloha_2026-04-28_20-42.json
         const ts = new Date();
         const pad = (n) => String(n).padStart(2, '0');
         const filename = `easycena_zaloha_${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())}_${pad(ts.getHours())}-${pad(ts.getMinutes())}.json`;
 
-        // 5. Upload
+        // 4. Upload
         const localMaxPredPush = _maxModifiedAt((_nacitajMeta() || {}).modifiedAt);
-        const nahrany = await _driveUploadJsonSubor(folderId, filename, dataJson);
-        znackaPosunuta = false;
+        await _driveUploadJsonSubor(folderId, filename, dataJson);
 
-        // 6. Ulož timestamp poslednej zálohy, sync timestamp a identitu nahratého súboru
+        // 5. Ulož timestamp poslednej zálohy a sync timestamp pre konflikt detekciu
         const teraz = Date.now();
         localStorage.setItem('easycena_drive_last_backup', String(teraz));
         _ulozLastSync(localMaxPredPush);
-        _ulozLastSyncSubor(nahrany);
 
         if (btn) { btn.disabled = false; btn.textContent = '📤 Zálohovať teraz'; }
         aktualizujDriveZalohaStatus();
@@ -3783,7 +3616,6 @@ async function driveZalohuj() {
         _driveVycistiStareZalohy();
     } catch (err) {
         console.error('Drive zaloha failed:', err);
-        if (znackaPosunuta && !lokalCakalPred) _vratSyncZnacku(predoslaZnacka);
         if (btn) { btn.disabled = false; btn.textContent = '📤 Zálohovať teraz'; }
         if (statusEl) statusEl.textContent = '❌ Chyba: ' + (err.message || 'záloha zlyhala');
         aktualizujCloudStatus('error');
@@ -3793,8 +3625,6 @@ async function driveZalohuj() {
                 driveLogin();
             }
         }
-    } finally {
-        _autopushBezi = false;
     }
 }
 
@@ -3908,9 +3738,7 @@ async function _driveUploadJsonSubor(folderId, filename, dataJson) {
         dataJson +
         closeDelim;
 
-    // createdTime = čas vytvorenia podľa hodín Googlu — slúži na rozpoznanie,
-    // či je súbor v Drive novší než ten, s ktorým sme naposledy synchronizovali.
-    const resp = await fetch(`${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name,createdTime`, {
+    const resp = await fetch(`${DRIVE_UPLOAD_BASE}/files?uploadType=multipart&fields=id,name`, {
         method: 'POST',
         headers: {
             Authorization: 'Bearer ' + driveAccessToken,
@@ -3970,12 +3798,9 @@ document.addEventListener('DOMContentLoaded', () => {
 // SYNC META — modifiedAt timestampy pre katalog/profil/archiv
 // =====================================================
 // easycena_meta = {
-//   modifiedAt: { katalog: ms, profil: ms, archiv: ms, _sync: ms },
+//   modifiedAt: { katalog: ms, profil: ms, archiv: ms },
 //   deviceLabel: '...'   // duplikát z easycena_device_label, pre zálohu
 // }
-// _sync nie je typ dát: je to poradová značka poslednej nahratej zálohy.
-// Vďaka nej je každá nová záloha pre ostatné zariadenia rozpoznateľne
-// novšia (aj staré verzie appky, lebo berú maximum zo všetkých hodnôt).
 function _nacitajMeta() {
     try {
         return JSON.parse(localStorage.getItem('easycena_meta')) || { modifiedAt: {} };
@@ -3990,10 +3815,7 @@ function _ulozMeta(meta) {
 function oznacZmeneny(typ) {
     const meta = _nacitajMeta();
     if (!meta.modifiedAt) meta.modifiedAt = {};
-    // Značka zmeny musí byť vždy väčšia než posledná synchronizácia — aj keď
-    // hodiny tohto zariadenia meškajú. Inak by sa zmena netvárila ako zmena
-    // a pri ďalšom otvorení by ju tiché stiahnutie z Drive prepísalo.
-    meta.modifiedAt[typ] = Math.max(Date.now(), _nacitajLastSync() + 1, _maxModifiedAt(meta.modifiedAt) + 1);
+    meta.modifiedAt[typ] = Date.now();
     _ulozMeta(meta);
     // Auto-push: ak je užívateľ prihlásený do Drive, naplánuj synchronizáciu
     if (typeof _naplanujAutoPush === 'function') _naplanujAutoPush();
@@ -4006,8 +3828,6 @@ function oznacZmeneny(typ) {
 function aktualizujCloudStatus(stav) {
     const el = document.getElementById('cloud-status');
     if (!el) return;
-    // Fajka "synchronizované" len vtedy, keď naozaj nič nečaká na zálohu.
-    if (stav === 'ok' && typeof _lokalCakaNaZalohu === 'function' && _lokalCakaNaZalohu()) stav = 'pending';
     el.classList.remove('ok', 'pending', 'busy', 'error', 'expired', 'logged-out');
     if (stav === 'expired') {
         el.textContent = '🔒 Nesync.';
@@ -4023,7 +3843,7 @@ function aktualizujCloudStatus(stav) {
         el.classList.add('busy');
     } else if (stav === 'pending') {
         el.textContent = '☁️ ⏳';
-        el.title = 'Zmeny čakajú na zálohu do Drive. Klikni pre Nastavenia.';
+        el.title = 'Auto-záloha sa pripravuje (do 10 min). Klikni pre Nastavenia.';
         el.classList.add('pending');
     } else if (stav === 'error') {
         el.textContent = '☁️ ⚠️';
@@ -4148,13 +3968,6 @@ document.addEventListener('DOMContentLoaded', () => {
 // rozrobenú ponuku, scroll, otvorené tabs.
 function _aktualizujUiPoSync() {
     try {
-        // Rozrobená úprava položky katalógu sa viaže na objekt zo starého poľa.
-        // Po výmene poľa by už nesedela, preto ju zrušíme a oznámime.
-        const upravaEl = document.getElementById('katalog-uprava-id');
-        if (upravaEl && upravaEl.value !== '') {
-            document.getElementById('zrusit-upravu-btn').click();
-            if (typeof ukazToast === 'function') ukazToast('Katalóg sa aktualizoval z Drive – rozrobená úprava položky bola zrušená.', 'info', 5000);
-        }
         katalog = JSON.parse(localStorage.getItem('easycena_katalog')) || [];
         archiv  = JSON.parse(localStorage.getItem('easycena_archiv'))  || [];
         if (typeof nacitajProfil === 'function')        nacitajProfil();
@@ -4191,7 +4004,7 @@ async function driveZobrazZoznamZaloh() {
         // 3. Listing — zoradené najnovšie hore
         const q = `'${folderId}' in parents and trashed=false and mimeType='application/json'`;
         const fields = 'files(id,name,modifiedTime,description,size)';
-        const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent(fields)}&orderBy=modifiedTime desc&pageSize=300`;
+        const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=${encodeURIComponent(fields)}&orderBy=modifiedTime desc&pageSize=100`;
         const resp = await fetch(url, {
             headers: { Authorization: 'Bearer ' + driveAccessToken }
         });
@@ -4314,94 +4127,6 @@ function _ulozLastSync(ms) {
     localStorage.setItem('easycena_last_sync_ms', String(ms || 0));
 }
 
-// Identita súboru v Drive, s ktorým sa toto zariadenie naposledy zosynchronizovalo
-// (nahralo ho alebo stiahlo): { id, t: createdTime v ms podľa Googlu, f: id priečinka }.
-// Samotné porovnanie časov nestačí: po vyriešení konfliktu na inom zariadení
-// nemusí mať nová záloha vyššie maximum značiek, než je tu lastSync (SYNC-1).
-// Vráti null, ak záznam chýba, je poškodený alebo patrí inému priečinku/účtu.
-function _nacitajLastSyncSubor() {
-    try {
-        const z = JSON.parse(localStorage.getItem('easycena_last_sync_file'));
-        if (!z || !z.id) return null;
-        if (z.f !== localStorage.getItem('easycena_drive_folder_id')) return null;
-        return z;
-    } catch (e) {
-        return null;
-    }
-}
-function _ulozLastSyncSubor(subor) {
-    if (!subor || !subor.id) return;
-    try {
-        localStorage.setItem('easycena_last_sync_file', JSON.stringify({
-            id: subor.id,
-            t: Date.parse(subor.createdTime || '') || 0,
-            f: localStorage.getItem('easycena_drive_folder_id')
-        }));
-    } catch (e) {
-        console.warn('Uloženie identity synchronizovaného súboru zlyhalo:', e);
-    }
-}
-
-// Pred nahratím zálohy posunie pomocnú značku _sync nad všetko, čo poznáme
-// (lokálne zmeny, poslednú synchronizáciu aj najnovšiu zálohu v cloude).
-// Časy jednotlivých typov sa nemenia, takže pravidlá zlučovania ostávajú presné.
-// Vráti predošlú hodnotu (na vrátenie, ak nahratie zlyhá). Pri plnom úložisku
-// pokračuje bez značky — zálohu do Drive to nezablokuje.
-function _posunSyncZnacku(cloudMax) {
-    const meta = _nacitajMeta();
-    if (!meta.modifiedAt) meta.modifiedAt = {};
-    const predosla = meta.modifiedAt._sync;
-    meta.modifiedAt._sync = Math.max(Date.now(), _nacitajLastSync() + 1, (cloudMax || 0) + 1, _maxModifiedAt(meta.modifiedAt) + 1);
-    try { _ulozMeta(meta); } catch (e) { console.warn('Značku _sync sa nepodarilo uložiť:', e); }
-    return predosla;
-}
-// Bezstratové zlúčenie lokálu s cloudom bez dialógu — pre prvú synchronizáciu
-// zariadenia (nemá zapamätanú identitu). Ponuky aj položky z oboch strán ostanú
-// (rovnaké ako odporúčaná voľba "Spojiť oboje"). Výsledok ostane označený ako
-// čakajúci na zálohu (značka _sync > cloudMax = lastSync) a odošle sa.
-function _tichoZlucSCloudom(cloudData, cloudSubor) {
-    const cloudMax = _maxModifiedAt(cloudData && cloudData._meta && cloudData._meta.modifiedAt);
-    _aplikujZalohu(_zlucData(cloudData));
-    _posunSyncZnacku(cloudMax);
-    _ulozLastSync(cloudMax);
-    _ulozLastSyncSubor(cloudSubor);
-    _aktualizujUiPoSync();
-}
-// Je najnovšia záloha v Drive podľa značiek ponúk a katalógu staršia než dáta
-// v tomto zariadení? (Profil zámerne nie — tam by rozdielne hodiny zariadení
-// mohli uprednostniť staršiu verziu.)
-function _cloudStarsiPodlaDat(cloudData) {
-    const l = (_nacitajMeta() || {}).modifiedAt || {};
-    const c = (cloudData && cloudData._meta && cloudData._meta.modifiedAt) || {};
-    return Math.max(c.archiv || 0, c.katalog || 0) < Math.max(l.archiv || 0, l.katalog || 0);
-}
-
-// Pred prvým čistým stiahnutím po aktualizácii appky odložiť lokálny archív
-// a katalóg (len raz, len lokálne). Poistka pre ponuky, ktoré stará verzia
-// nechala len na jednom zariadení — dajú sa potom ručne dohľadať.
-function _ulozPoistnuKopiuPredPrvouSync() {
-    try {
-        if (localStorage.getItem('easycena_pred_prvou_sync')) return;
-        localStorage.setItem('easycena_pred_prvou_sync', JSON.stringify({
-            cas: Date.now(),
-            archiv: archiv,
-            katalog: katalog
-        }));
-    } catch (e) {
-        console.warn('Poistnú kópiu pred prvou synchronizáciou sa nepodarilo uložiť:', e);
-    }
-}
-
-function _vratSyncZnacku(predosla) {
-    try {
-        const meta = _nacitajMeta();
-        if (!meta.modifiedAt) return;
-        if (predosla === undefined) delete meta.modifiedAt._sync;
-        else meta.modifiedAt._sync = predosla;
-        _ulozMeta(meta);
-    } catch (e) { /* bez značky sa správanie len vráti k pôvodnému */ }
-}
-
 // Porovnanie cloud vs lokálne meta voči lastSync timestampu.
 //   cloudZmenaOdSync = cloud má novšie zmeny než som naposledy synchronizoval
 //   localZmenaOdSync = lokál má novšie zmeny než som naposledy synchronizoval
@@ -4411,35 +4136,14 @@ function _vratSyncZnacku(predosla) {
 //   ani jedno        = nič netreba
 // Bez lastSync (po inštalácii / clear cache, lastSync=0) sa porovnáva
 // voči "od počiatku" — čokoľvek > 0 je zmena.
-// cloudSubor (záznam súboru z Drive) pridáva porovnanie podľa identity:
-//   - iný a podľa hodín Googlu NESKÔR vytvorený súbor než ten, s ktorým sme
-//     naposledy synchronizovali = cloud sa zmenil (aj keď značky nie sú vyššie);
-//   - starší súbor (napr. po ručnom zmazaní najnovšieho) zmenu nespustí;
-//   - zariadenie, ktoré si identitu ešte nikdy nezapamätalo (prvá synchronizácia
-//     po aktualizácii appky, iný účet, staré dáta bez značiek), dostane
-//     prvaSynchronizacia = true: volajúci vtedy NEprepíše lokál cloudom naslepo,
-//     ale bezstratovo zlúči (pozri _tichoZlucSCloudom). Dialóg len ak sa podľa
-//     značiek zmenili obe strany.
-function _porovnajMeta(cloudData, cloudSubor) {
+function _porovnajMeta(cloudData) {
     const localMA = (_nacitajMeta() || {}).modifiedAt || {};
     const cloudMA = (cloudData && cloudData._meta && cloudData._meta.modifiedAt) || {};
     const localMax = _maxModifiedAt(localMA);
     const cloudMax = _maxModifiedAt(cloudMA);
     const lastSync = _nacitajLastSync();
-    let cloudZmena = cloudMax > lastSync;
-    let prvaSynchronizacia = false;
-    if (cloudSubor && cloudSubor.id) {
-        const ls = _nacitajLastSyncSubor();
-        if (!ls) {
-            prvaSynchronizacia = true;
-        } else if (!cloudZmena && ls.id !== cloudSubor.id) {
-            const ct = Date.parse(cloudSubor.createdTime || '') || 0;
-            if (!ls.t || !ct || ct > ls.t) cloudZmena = true;
-        }
-    }
     return {
-        cloudZmenaOdSync: cloudZmena,
-        prvaSynchronizacia: prvaSynchronizacia,
+        cloudZmenaOdSync: cloudMax > lastSync,
         localZmenaOdSync: localMax > lastSync,
         localMax: localMax,
         cloudMax: cloudMax,
@@ -4447,13 +4151,9 @@ function _porovnajMeta(cloudData, cloudSubor) {
     };
 }
 
-// Pri prvom otvorení appky (a po prihlásení) porovná lokál s najnovšou
-// zálohou v Drive:
-//   - zmenil sa len cloud → ticho stiahne (toast + prekreslenie),
-//   - zmenili sa obe strany → dialóg o konflikte,
-//   - zmenil sa len lokál (napr. appka sa zavrela skôr, než prebehla záloha)
-//     → hneď odošle cez _spustiAutoPush (s kontrolou cloudu),
-//   - nič → hotovo.
+// Pri prvom otvorení appky stiahne najnovšiu zálohu z Drive a ak má
+// novšie zmeny než lokál, automaticky ich aplikuje (toast + reload).
+// Žiadny dialog na štarte — predpokladáme, že lokál nemá pending zmeny.
 async function _skusPullOnOpen() {
     if (_pullOnOpenSpustenyRaz) return;
     _pullOnOpenSpustenyRaz = true;
@@ -4462,65 +4162,26 @@ async function _skusPullOnOpen() {
     try {
         aktualizujCloudStatus('pulling');
         const najnovsi = await _driveNajdiNajnovsiSubor();
-        if (!najnovsi) {
-            // Drive je prázdny: ak sú tu dáta, prvá záloha sa vytvorí hneď.
-            if (_lokalCakaNaZalohu() || katalog.length || archiv.length) _spustiAutoPush(true);
-            else aktualizujCloudStatus('ok');
-            return;
-        }
-
-        // Najnovší súbor je ten, s ktorým sme zosynchronizovaní → cloud sa
-        // nezmenil; netreba ho sťahovať (šetrí dáta pri každom otvorení).
-        const ls = _nacitajLastSyncSubor();
-        if (ls && ls.id === najnovsi.id) {
-            if (_lokalCakaNaZalohu()) _spustiAutoPush();
-            else aktualizujCloudStatus('ok');
-            return;
-        }
+        if (!najnovsi) { aktualizujCloudStatus('ok'); return; }
 
         const cloudData = await _driveStiahniSubor(najnovsi.id);
-        if (!cloudData || !cloudData._meta) {
-            if (_lokalCakaNaZalohu()) _spustiAutoPush();
-            else aktualizujCloudStatus('ok');
-            return;
-        }
+        if (!cloudData || !cloudData._meta) { aktualizujCloudStatus('ok'); return; }
 
-        const cmp = _porovnajMeta(cloudData, najnovsi);
+        const cmp = _porovnajMeta(cloudData);
 
         if (cmp.cloudZmenaOdSync && cmp.localZmenaOdSync) {
             // KONFLIKT — obe strany sa zmenili od posledného sync-u.
             aktualizujCloudStatus('pending');
-            _zobrazKonfliktDialog(cloudData, najnovsi);
-        } else if (cmp.prvaSynchronizacia && (
-                cmp.localZmenaOdSync ||
-                (cmp.lastSync === 0 && (katalog.length || archiv.length)) ||
-                _cloudStarsiPodlaDat(cloudData))) {
-            // Prvá synchronizácia tohto zariadenia a:
-            //  - má vlastné neodoslané zmeny, alebo
-            //  - staré dáta bez značiek, ktoré nikdy neboli v tomto Drive, alebo
-            //  - najnovšia záloha v Drive je podľa značiek ponúk/katalógu STARŠIA
-            //    než dáta tu (napr. najnovšiu niekto v Drive zmazal).
-            // Bezstratovo zlúčiť a výsledok odoslať — nič sa neprepíše naslepo
-            // a nevznikne dialóg, v ktorom by sa dalo omylom zvoliť "Stiahnuť".
-            _tichoZlucSCloudom(cloudData, najnovsi);
-            ukazToast('☁️ Zosúladené so zálohou v Drive', 'info', 3000);
-            _spustiAutoPush();
-        } else if (cmp.cloudZmenaOdSync || cmp.prvaSynchronizacia) {
-            // Cloud sa zmenil (alebo prvá synchronizácia bez vlastných zmien),
-            // lokál nie → čisté stiahnutie: rešpektuje zmazania aj profil z
-            // iných zariadení a nič zbytočne nenahráva.
-            if (cmp.prvaSynchronizacia) _ulozPoistnuKopiuPredPrvouSync();
+            _zobrazKonfliktDialog(cloudData);
+        } else if (cmp.cloudZmenaOdSync) {
+            // Cloud sa zmenil, lokál nie → silent pull + soft reload UI
             _aplikujZalohu(cloudData);
             _ulozLastSync(cmp.cloudMax);
-            _ulozLastSyncSubor(najnovsi);
             const odKoho = (cloudData._meta.deviceLabel) ? ('zo zariadenia ' + cloudData._meta.deviceLabel) : 'z cloudu';
             // Smart reload: re-render UI bez stratiti rozrobenej ponuky/scrollu
             _aktualizujUiPoSync();
             ukazToast('☁️ Stiahnuté novšie zmeny ' + odKoho, 'info', 3000);
             aktualizujCloudStatus('ok');
-        } else if (cmp.localZmenaOdSync) {
-            // Zmenil sa len lokál — odoslať hneď, nečakať na ďalšiu zmenu.
-            _spustiAutoPush();
         } else {
             aktualizujCloudStatus('ok');
         }
@@ -4534,10 +4195,7 @@ async function _skusPullOnOpen() {
 async function _driveNajdiNajnovsiSubor() {
     const folderId = await _driveZistiPriecinokId();
     const q = `'${folderId}' in parents and trashed=false and mimeType='application/json'`;
-    // Poradie podľa času vytvorenia: zálohy sa nikdy neprepisujú, takže je to
-    // poradie nahratí; ručná úprava/premenovanie staršieho súboru v Drive
-    // (mení modifiedTime) ho tak nevydá za najnovší.
-    const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime,createdTime)&orderBy=createdTime desc&pageSize=1`;
+    const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,name,modifiedTime)&orderBy=modifiedTime desc&pageSize=1`;
     const resp = await fetch(url, { headers: { Authorization: 'Bearer ' + driveAccessToken } });
     if (!resp.ok) {
         const err = new Error(`Drive search failed (${resp.status})`); err.status = resp.status; throw err;
@@ -4558,35 +4216,20 @@ async function _driveStiahniSubor(fileId) {
 }
 
 // Auto-cleanup starých záloh v Drive priečinku — volá sa po každom úspešnom push.
-// POZOR: mazanie cez Drive API je TRVALÉ (súbory nejdú do koša).
-// Zmaže súbor len vtedy, keď je ZÁROVEŇ za hranicou počtu (keepCount najnovších
-// ostáva vždy) A starší než ZALOHY_MIN_VEK_MS. História tak pokrýva aspoň
-// posledné 2 dni bez ohľadu na to, koľko záloh medzitým vzniklo (predtým len
-// 20 súborov — pri častom zálohovaní menej než deň).
+// Zachová posledných `keepCount` súborov, zvyšok zmaže (presunie do trash).
 // Failsafe: pri chybe len zaloguje a tiché vráti — nikdy nezhodí push flow.
-const ZALOHY_PONECHAT_MIN = 100;
-const ZALOHY_MIN_VEK_MS = 2 * 24 * 60 * 60 * 1000;
-async function _driveVycistiStareZalohy(keepCount = ZALOHY_PONECHAT_MIN) {
+async function _driveVycistiStareZalohy(keepCount = 20) {
     if (!driveAccessToken) return;
     try {
         const folderId = await _driveZistiPriecinokId();
         const q = `'${folderId}' in parents and trashed=false and mimeType='application/json'`;
-        const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&pageSize=1000`;
+        const url = `${DRIVE_API_BASE}/files?q=${encodeURIComponent(q)}&fields=files(id,modifiedTime)&orderBy=modifiedTime desc&pageSize=200`;
         const resp = await fetch(url, { headers: { Authorization: 'Bearer ' + driveAccessToken } });
         if (!resp.ok) return;
         const data = await resp.json();
         const files = data.files || [];
         if (files.length <= keepCount) return;
-        // Vek sa meria voči najnovšej zálohe v tom istom zozname — oboje sú
-        // časy Googlu, takže zle nastavené hodiny zariadenia nič nezmažú.
-        const najnovsiCas = Date.parse(files[0].modifiedTime || '');
-        if (!najnovsiCas) return;
-        const hranica = najnovsiCas - ZALOHY_MIN_VEK_MS;
-        const naMazanie = files.slice(keepCount).filter(f => {
-            const t = Date.parse(f.modifiedTime || '');
-            return t && t < hranica;
-        });
-        if (naMazanie.length === 0) return;
+        const naMazanie = files.slice(keepCount);
         // Mažeme paralelne, ale ignorujeme zlyhania jednotlivých súborov
         await Promise.allSettled(naMazanie.map(f =>
             fetch(`${DRIVE_API_BASE}/files/${f.id}`, {
@@ -4594,7 +4237,7 @@ async function _driveVycistiStareZalohy(keepCount = ZALOHY_PONECHAT_MIN) {
                 headers: { Authorization: 'Bearer ' + driveAccessToken }
             })
         ));
-        console.log(`Drive cleanup: zmazaných ${naMazanie.length} starých záloh, ponechaných ${files.length - naMazanie.length}.`);
+        console.log(`Drive cleanup: zmazaných ${naMazanie.length} starých záloh, ponechaných ${keepCount}.`);
     } catch (err) {
         console.warn('Drive cleanup failed (ignorované):', err);
     }
@@ -4611,18 +4254,13 @@ const AUTOPUSH_DEBOUNCE_MS = 10 * 60 * 1000;  // 10 min ticha = upload
 const AUTOPUSH_MAX_WAIT_MS = 60 * 60 * 1000;  // 1h poistka pri trvalej činnosti
 let _autopushDebounceTimer = null;
 let _autopushMaxWaitTimer = null;
+let _autopushPending = false;
 let _autopushBezi = false;
-
-// Čaká niečo na zálohu? Odvodené z uložených značiek (nie z pamäte stránky),
-// takže to prežije zavretie appky: lokálne zmeny sú novšie než posledná
-// synchronizácia. "Zmaže" sa samo až úspešným nahratím (posunie lastSync).
-function _lokalCakaNaZalohu() {
-    return _maxModifiedAt((_nacitajMeta() || {}).modifiedAt) > _nacitajLastSync();
-}
 
 // Volaná z oznacZmeneny() — naštartuje debounce timer.
 function _naplanujAutoPush() {
-    if (!driveAccessToken) return; // neprihlásený — zmena čaká, odošle sa po prihlásení/otvorení
+    if (!driveAccessToken) return; // neprihlásený
+    _autopushPending = true;
     clearTimeout(_autopushDebounceTimer);
     _autopushDebounceTimer = setTimeout(_spustiAutoPush, AUTOPUSH_DEBOUNCE_MS);
     if (!_autopushMaxWaitTimer) {
@@ -4631,58 +4269,46 @@ function _naplanujAutoPush() {
     aktualizujCloudStatus('pending');
 }
 
-// Spustí sa keď debounce alebo max-wait timer vyprší, a pri otvorení appky,
-// ak lokálne niečo čaká. vynutit = nahrať aj bez lokálnej zmeny (prvé
-// prihlásenie do prázdneho Drive s dátami, ktoré ešte nemajú značky).
-// Nahráva sa VŽDY cez kontrolu cloudu nižšie — nikdy naslepo.
-async function _spustiAutoPush(vynutit) {
+// Spustí sa keď debounce alebo max-wait timer vyprší.
+async function _spustiAutoPush() {
     clearTimeout(_autopushDebounceTimer);
     clearTimeout(_autopushMaxWaitTimer);
     _autopushDebounceTimer = null;
     _autopushMaxWaitTimer = null;
-    if (!vynutit && !_lokalCakaNaZalohu()) return;
+    if (!_autopushPending) return;
     if (!driveAccessToken) return;
     if (_autopushBezi) return;
     _autopushBezi = true;
+    _autopushPending = false;
     aktualizujCloudStatus('pushing');
 
     try {
         // 1. Najprv pull — má cloud novšie zmeny než my máme známe?
         const najnovsi = await _driveNajdiNajnovsiSubor();
         let cloudData = null;
-        // Najnovší súbor je ten, s ktorým sme zosynchronizovaní (súbory sa
-        // nikdy neprepisujú) → cloud sa nezmenil, netreba ho sťahovať.
-        const ls = _nacitajLastSyncSubor();
-        const cloudBezZmeny = najnovsi && ls && ls.id === najnovsi.id;
-        if (najnovsi && !cloudBezZmeny) {
+        if (najnovsi) {
             cloudData = await _driveStiahniSubor(najnovsi.id);
         }
 
-        let cloudMax = 0;
         if (cloudData && cloudData._meta) {
-            const cmp = _porovnajMeta(cloudData, najnovsi);
-            cloudMax = cmp.cloudMax;
+            const cmp = _porovnajMeta(cloudData);
             if (cmp.cloudZmenaOdSync) {
                 // Cloud sa zmenil od posledného sync-u — push by ho prepísal.
                 aktualizujCloudStatus('pending');
-                _zobrazKonfliktDialog(cloudData, najnovsi);
+                _zobrazKonfliktDialog(cloudData);
                 _autopushBezi = false;
                 return;
             }
-            // Prvá synchronizácia: najprv bezstratovo zlúčiť, potom nahrať výsledok.
-            if (cmp.prvaSynchronizacia) _tichoZlucSCloudom(cloudData, najnovsi);
         }
 
         // 2. Žiaden konflikt → silent push
         const folderId = await _driveZistiPriecinokId();
-        _posunSyncZnacku(cloudMax);
         const dataJson = vytvorDataZalohy();
         const localMaxPredPush = _maxModifiedAt((_nacitajMeta() || {}).modifiedAt);
         const ts = new Date(); const pad = (n) => String(n).padStart(2, '0');
         const filename = `easycena_zaloha_${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())}_${pad(ts.getHours())}-${pad(ts.getMinutes())}.json`;
-        const nahrany = await _driveUploadJsonSubor(folderId, filename, dataJson);
+        await _driveUploadJsonSubor(folderId, filename, dataJson);
         _ulozLastSync(localMaxPredPush);
-        _ulozLastSyncSubor(nahrany);
         localStorage.setItem('easycena_drive_last_backup', String(Date.now()));
         aktualizujDriveZalohaStatus();
         aktualizujCloudStatus('ok');
@@ -4691,25 +4317,16 @@ async function _spustiAutoPush(vynutit) {
         _driveVycistiStareZalohy();
     } catch (err) {
         console.warn('Auto-push failed:', err);
-        // Zmeny ostávajú označené ako čakajúce — odošlú sa pri ďalšej zmene
-        // alebo pri ďalšom otvorení appky.
-        if (err && err.status === 401) {
-            aktualizujCloudStatus('expired');
-            ukazToast('🔒 Prihlásenie do Google Drive vypršalo — zmeny čakajú na zálohu. Klikni na „Nesync.“ hore.', 'error', 6000);
-        } else {
-            aktualizujCloudStatus('error');
-            ukazToast('⚠️ Auto-záloha zlyhala — zmeny čakajú, skúsim znova. Hneď: „Zálohovať teraz“.', 'error', 4000);
-        }
+        aktualizujCloudStatus('error');
+        ukazToast('⚠️ Auto-záloha zlyhala — skús neskôr cez "Zálohovať teraz"', 'error', 4000);
+        // Pri 401 nech sa pri ďalšom pokuse riešia tokeny — silent reauth pri ďalšom load-e
     } finally {
         _autopushBezi = false;
     }
 }
 
 // === KONFLIKT DIALOG ===
-function _zobrazKonfliktDialog(cloudData, cloudSubor) {
-    // Nikdy dva konfliktné dialógy cez seba (napr. časovač auto-zálohy pri
-    // už otvorenom dialógu).
-    if (document.getElementById('sync-konflikt-overlay')) return;
+function _zobrazKonfliktDialog(cloudData) {
     const localMeta = _nacitajMeta();
     const cloudDevLabel = (cloudData._meta && cloudData._meta.deviceLabel) || 'iné zariadenie';
     const localDevLabel = (typeof nacitajDeviceLabel === 'function' && nacitajDeviceLabel()) || 'toto zariadenie';
@@ -4730,7 +4347,6 @@ function _zobrazKonfliktDialog(cloudData, cloudSubor) {
 
     const overlay = document.createElement('div');
     overlay.className = 'sync-dialog-overlay';
-    overlay.id = 'sync-konflikt-overlay';
     overlay.innerHTML = `
         <div class="sync-dialog">
             <h3>⚠️ Synchronizácia — konflikt</h3>
@@ -4748,7 +4364,7 @@ function _zobrazKonfliktDialog(cloudData, cloudSubor) {
             </button>
             <button type="button" class="sync-option" data-action="local">
                 <div class="sync-option-title">💻 Použiť lokálne</div>
-                <div class="sync-option-desc">Cloud sa prepíše dátami z tohto zariadenia. Zmeny z iných zariadení, ktoré tu nie sú, sa odstránia zo VŠETKÝCH zariadení (ostanú len v starších zálohách v Drive).</div>
+                <div class="sync-option-desc">Cloud sa prepíše dátami z tohto zariadenia.</div>
             </button>
             <button type="button" class="sync-cancel">Rozhodnúť neskôr</button>
         </div>
@@ -4756,64 +4372,26 @@ function _zobrazKonfliktDialog(cloudData, cloudSubor) {
     overlay.querySelector('.sync-cancel').addEventListener('click', () => _zatvorModal(overlay));
     overlay.addEventListener('click', (e) => { if (e.target === overlay) _zatvorModal(overlay); });
     overlay.querySelectorAll('.sync-option').forEach(btn => {
-        btn.addEventListener('click', () => _vyriesKonflikt(btn.dataset.action, cloudData, overlay, cloudSubor));
+        btn.addEventListener('click', () => _vyriesKonflikt(btn.dataset.action, cloudData, overlay));
     });
     document.body.appendChild(overlay);
 }
 
-async function _vyriesKonflikt(action, cloudData, overlay, cloudSubor) {
-    // "Použiť lokálne" naozaj odstráni zmeny z iných zariadení zo všetkých
-    // zariadení — preto výslovné potvrdenie. Pri "Zrušiť" okno ostáva otvorené.
-    if (action === 'local' && !confirm('Použiť lokálne dáta?\n\nZmeny z iných zariadení, ktoré na tomto zariadení nie sú, sa odstránia zo VŠETKÝCH zariadení. Ostanú len v starších zálohách v Drive.\n\nAk si nie si istý, zvoľ radšej „Spojiť oboje“.')) {
-        return;
-    }
-
+async function _vyriesKonflikt(action, cloudData, overlay) {
     const dialog = overlay.querySelector('.sync-dialog');
     dialog.innerHTML = '<h3>Synchronizujem…</h3><div class="sync-meta">Prosím počkaj.</div>';
 
-    // Počas riešenia konfliktu nesmie paralelne bežať automatická záloha
-    // (nahrala by zbytočný duplicitný súbor).
-    const zablokovalSomAutoPush = !_autopushBezi;
-    if (zablokovalSomAutoPush) _autopushBezi = true;
-
-    let aplikovanieZacate = false;
-    let aplikovane = false;
     try {
-        // Pred vykonaním voľby overiť, či v Drive medzitým nepribudla novšia
-        // záloha (dialóg mohol byť otvorený dlho). Prvá sieťová operácia je len
-        // čítanie — výpadok siete sa prejaví skôr, než sa lokálne niečo zmení.
-        if (cloudSubor && cloudSubor.id) {
-            const teraz = await _driveNajdiNajnovsiSubor();
-            if (teraz && teraz.id !== cloudSubor.id) {
-                const tTeraz = Date.parse(teraz.createdTime || '') || 0;
-                const tPovodny = Date.parse(cloudSubor.createdTime || '') || 0;
-                if (!tTeraz || !tPovodny || tTeraz > tPovodny) {
-                    const novsie = await _driveStiahniSubor(teraz.id);
-                    if (!novsie || !novsie._meta) {
-                        throw new Error('V Drive pribudla novšia záloha, ktorú sa nepodarilo prečítať. Skús to znova neskôr.');
-                    }
-                    _zatvorModal(overlay);
-                    ukazToast('V Drive medzitým pribudla novšia záloha — vyber prosím znova', 'info', 4000);
-                    _zobrazKonfliktDialog(novsie, teraz);
-                    return;
-                }
-            }
-        }
-
-        const cloudMax = _maxModifiedAt(cloudData && cloudData._meta && cloudData._meta.modifiedAt);
-
         if (action === 'local') {
             // Push lokálnu verziu späť do cloudu, lokál sa nemení
             const folderId = await _driveZistiPriecinokId();
-            _posunSyncZnacku(cloudMax);
             const dataJson = vytvorDataZalohy();
             const localMaxPredPush = _maxModifiedAt((_nacitajMeta() || {}).modifiedAt);
             const ts = new Date(); const pad = (n) => String(n).padStart(2, '0');
             const filename = `easycena_zaloha_${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())}_${pad(ts.getHours())}-${pad(ts.getMinutes())}.json`;
-            const nahrany = await _driveUploadJsonSubor(folderId, filename, dataJson);
+            await _driveUploadJsonSubor(folderId, filename, dataJson);
             localStorage.setItem('easycena_drive_last_backup', String(Date.now()));
             _ulozLastSync(localMaxPredPush);
-            _ulozLastSyncSubor(nahrany);
             aktualizujDriveZalohaStatus();
             aktualizujCloudStatus('ok');
             _zatvorModal(overlay);
@@ -4828,39 +4406,17 @@ async function _vyriesKonflikt(action, cloudData, overlay, cloudSubor) {
         else throw new Error('Neznáma akcia: ' + action);
 
         // Aplikuj výsledok lokálne
-        aplikovanieZacate = true;
         _aplikujZalohu(finalData);
-        aplikovane = true;
 
-        if (action === 'cloud') {
-            // Lokál je teraz presne cloudová verzia — nie je čo nahrávať
-            // (predtým sa nahral zbytočný rovnaký súbor).
-            _ulozLastSync(cloudMax);
-            _ulozLastSyncSubor(cloudSubor);
-            aktualizujCloudStatus('ok');
-            _zatvorModal(overlay);
-            ukazToast('☁️ Stiahnuté z cloudu — reštartujem', 'success', 1500);
-            setTimeout(() => location.reload(), 1500);
-            return;
-        }
-
-        // Zlúčený stav nahrať späť (aby všetky zariadenia konvergovali na rovnakú
-        // verziu). Značka _sync zaručí, že ho ostatné zariadenia spoznajú ako novší.
-        // Poradie je dôležité: najprv značka, potom "cloud videný". Zlúčený stav
-        // už obsahuje všetko z cloudu; ak nahratie nižšie zlyhá, ostane len
-        // "čakajúca" lokálna zmena a odošle sa pri ďalšom otvorení bez dialógu.
-        _posunSyncZnacku(cloudMax);
-        _ulozLastSync(cloudMax);
-        _ulozLastSyncSubor(cloudSubor);
+        // Push merged/cloud stav späť (aby všetky zariadenia konvergovali na rovnakú verziu)
         const folderId = await _driveZistiPriecinokId();
         const ts = new Date(); const pad = (n) => String(n).padStart(2, '0');
         const filename = `easycena_zaloha_${ts.getFullYear()}-${pad(ts.getMonth() + 1)}-${pad(ts.getDate())}_${pad(ts.getHours())}-${pad(ts.getMinutes())}.json`;
         const novyJson = vytvorDataZalohy(); // už beží nad merged dátami v localStorage
         const localMaxPoApply = _maxModifiedAt((_nacitajMeta() || {}).modifiedAt);
-        const nahrany = await _driveUploadJsonSubor(folderId, filename, novyJson);
+        await _driveUploadJsonSubor(folderId, filename, novyJson);
         localStorage.setItem('easycena_drive_last_backup', String(Date.now()));
         _ulozLastSync(localMaxPoApply);
-        _ulozLastSyncSubor(nahrany);
         aktualizujCloudStatus('ok');
 
         _zatvorModal(overlay);
@@ -4870,24 +4426,8 @@ async function _vyriesKonflikt(action, cloudData, overlay, cloudSubor) {
         setTimeout(() => location.reload(), 1500);
     } catch (err) {
         console.error('Konflikt resolution failed:', err);
-        // Ak sa dáta už (aj čiastočne) zapísali, prekresliť zoznamy podľa
-        // skutočného stavu — inak by tlačidlá mierili na staré poradie.
-        if (aplikovanieZacate) {
-            try { _aktualizujUiPoSync(); } catch (e) { /* _aktualizujUiPoSync má vlastnú poistku */ }
-        }
-        let text;
-        if (aplikovane) {
-            text = 'Zlúčené na tomto zariadení. Nahratie do Drive zlyhalo — dokončí sa pri ďalšej synchronizácii (napr. pri ďalšom otvorení appky).';
-            aktualizujCloudStatus('pending');
-        } else if (aplikovanieZacate) {
-            text = 'Zápis do zariadenia sa nepodaril celý (možno je plná pamäť prehliadača). Nič nenahrávaj a obnov stránku. Detail: ' + (err.message || '');
-        } else {
-            text = err.message || 'sync zlyhal';
-        }
-        dialog.innerHTML = '<h3>❌ Chyba</h3><div class="sync-meta">' + _escapeHtml(text) + '</div><button type="button" class="sync-cancel">Zavrieť</button>';
+        dialog.innerHTML = '<h3>❌ Chyba</h3><div class="sync-meta">' + _escapeHtml(err.message || 'sync zlyhal') + '</div><button type="button" class="sync-cancel">Zavrieť</button>';
         dialog.querySelector('.sync-cancel').addEventListener('click', () => _zatvorModal(overlay));
-    } finally {
-        if (zablokovalSomAutoPush) _autopushBezi = false;
     }
 }
 
@@ -4921,11 +4461,6 @@ function _zlucData(cloudData) {
         if (cloudData.logo)   merged.logo   = cloudData.logo;
         if (cloudData.podpis) merged.podpis = cloudData.podpis;
     }
-    // Čo lokál vôbec nemá (napr. nové zariadenie), prevezmeme z cloudu bez
-    // ohľadu na značky — inak by zlúčenie nechalo zariadenie bez profilu.
-    if (!merged.profil && cloudData.profil) merged.profil = cloudData.profil;
-    if (!merged.logo && cloudData.logo)     merged.logo   = cloudData.logo;
-    if (!merged.podpis && cloudData.podpis) merged.podpis = cloudData.podpis;
 
     // Archív: per-record podľa modifiedAt (s fallback na _meta.modifiedAt.archiv pre staré záznamy)
     merged.archiv = _zlucArchiv(
@@ -4957,15 +4492,8 @@ function _zlucArchiv(localArr, cloudArr, localFallback, cloudFallback) {
     cloudArr.forEach(p => {
         const ts = (typeof p.modifiedAt === 'number') ? p.modifiedAt : cloudFallback;
         const existing = map.get(p.id);
-        if (!existing) {
+        if (!existing || ts > existing.ts) {
             map.set(p.id, { ponuka: p, ts: ts });
-        } else if (ts > existing.ts) {
-            // Vyhrá cloud — uložený súpis prác z lokálnej verzie sa nestratí
-            // (zariadenie so starou verziou appky ho pri uložení ponuky zahodí)
-            map.set(p.id, { ponuka: zlucZaznamSoSupisom(p, existing.ponuka), ts: ts });
-        } else {
-            // Vyhrá lokálna verzia — uložený súpis prác z cloudu sa nestratí
-            map.set(p.id, { ponuka: zlucZaznamSoSupisom(existing.ponuka, p), ts: existing.ts });
         }
     });
     // Zoradenie podľa id desc (chronologicky najnovšie hore — ako v existujúcom UI)
@@ -5032,10 +4560,6 @@ async function _stiahniAObnovZoDrive(overlay, fileId, fileName) {
         _aplikujZalohu(data);
         // Sync sa stal — od teraz lokál reflektuje cloud verziu
         _ulozLastSync(_maxModifiedAt((_nacitajMeta() || {}).modifiedAt));
-        // Identitu zabudnúť: správanie po obnove ostáva rovnaké ako doteraz
-        // (pri ďalšom otvorení sa porovná s najnovšou zálohou). Trvalú obnovu
-        // staršej zálohy rieši samostatná oprava (kolo 4).
-        localStorage.removeItem('easycena_last_sync_file');
 
         if (typeof ukazToast === 'function') ukazToast('☁️ Záloha obnovená — aplikácia sa reštartuje', 'success');
         _zatvorModal(overlay);
