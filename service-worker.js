@@ -1,4 +1,4 @@
-const CACHE_NAME = 'easycena-pro-v13';
+const CACHE_NAME = 'easycena-pro-v14';
 const ASSETS_TO_CACHE = [
     './',
     './index.html',

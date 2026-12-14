@@ -6,7 +6,7 @@ if ('serviceWorker' in navigator) {
 // Verzia aplikácie — zobrazuje sa na konci Nastavení, aby bolo na každom
 // zariadení vidieť, či už beží nová verzia. Pri každom nasadení ju zvýš.
 // Zámerne hneď na začiatku súboru: vypíše sa aj vtedy, keby zvyšok zlyhal.
-const VERZIA_APPKY = '2026-12-10.1';
+const VERZIA_APPKY = '2026-12-15.1';
 
 // =====================================================
 // POISTKA: NEÚPLNÁ AKTUALIZÁCIA
@@ -3815,7 +3815,9 @@ function _ulozMeta(meta) {
 function oznacZmeneny(typ) {
     const meta = _nacitajMeta();
     if (!meta.modifiedAt) meta.modifiedAt = {};
-    meta.modifiedAt[typ] = Date.now();
+    // Vždy nad poslednou synchronizáciou, aj keď hodiny tohto zariadenia meškajú —
+    // inak by sa zmena netvárila ako zmena a záloha z iného zariadenia by ju prepísala.
+    meta.modifiedAt[typ] = Math.max(Date.now(), _nacitajLastSync() + 1, _maxModifiedAt(meta.modifiedAt) + 1);
     _ulozMeta(meta);
     // Auto-push: ak je užívateľ prihlásený do Drive, naplánuj synchronizáciu
     if (typeof _naplanujAutoPush === 'function') _naplanujAutoPush();
@@ -4400,13 +4402,35 @@ async function _vyriesKonflikt(action, cloudData, overlay) {
             return;
         }
 
+        // Okno mohlo čakať dlho a iné zariadenie medzitým zálohovalo. Pracovať vždy
+        // s najnovšou zálohou v Drive, inak by sa novšie ponuky prepísali. Výpadok
+        // siete sa tu prejaví skôr, než sa v zariadení niečo zmení.
+        const zOkna = cloudData;
+        const najnovsi = await _driveNajdiNajnovsiSubor();
+        const cerstve = najnovsi ? await _driveStiahniSubor(najnovsi.id) : null;
+        if (cerstve && cerstve._meta) cloudData = cerstve;
+
         let finalData;
-        if (action === 'merge') finalData = _zlucData(cloudData);
+        if (action === 'merge') {
+            // Najprv najnovšia záloha, potom doplniť to, čo ukazovalo okno a v najnovšej
+            // už nie je (napr. iné zariadenie medzitým zvolilo „Použiť lokálne“).
+            _aplikujZalohu(_zlucData(cloudData));
+            finalData = _zlucData(zOkna);
+        }
         else if (action === 'cloud') finalData = cloudData;
         else throw new Error('Neznáma akcia: ' + action);
 
         // Aplikuj výsledok lokálne
         _aplikujZalohu(finalData);
+        // Spojený výsledok musí byť novší než všetko, čo poznajú ostatné zariadenia.
+        // Inak si ho zariadenie s poslednou zmenou nestiahne a pri ďalšej zálohe ho
+        // prepíše — ponuky by zmizli. Zámerne len o 1 viac, nie aktuálny čas: staršia
+        // verzia značku pri spojení zahodí a jej výsledok by sa tu inak nezdal nový.
+        if (action === 'merge') {
+            const meta = _nacitajMeta();
+            meta.modifiedAt._sync = Math.max(_nacitajLastSync(), _maxModifiedAt(zOkna._meta.modifiedAt), _maxModifiedAt(cloudData._meta.modifiedAt), _maxModifiedAt(meta.modifiedAt)) + 1;
+            _ulozMeta(meta);
+        }
 
         // Push merged/cloud stav späť (aby všetky zariadenia konvergovali na rovnakú verziu)
         const folderId = await _driveZistiPriecinokId();
